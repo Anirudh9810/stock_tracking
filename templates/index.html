@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Stock Intelligence Dashboard</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&family=Outfit:wght@500;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="dashboard-container">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="logo">
+                <span class="icon">📈</span>
+                <h1>StockAI</h1>
+            </div>
+            <nav>
+                <ul>
+                    <li class="active">Dashboard</li>
+                    <li onclick="addSampleQuery('Show me top gainers in NSE')">Market Overview</li>
+                    <li onclick="addSampleQuery('Check my watchlist')">My Watchlist</li>
+                    <li onclick="addSampleQuery('Give me a recommendation for AAPL')">Analysis</li>
+                </ul>
+            </nav>
+
+            <!-- Watchlist Panel -->
+            <div class="watchlist-panel" id="watchlist-box">
+                <h3>Watchlist</h3>
+                <div class="watchlist-add-row">
+                    <input type="text" id="wl-input" placeholder="e.g. AAPL" maxlength="12" />
+                    <button id="wl-add-btn" onclick="addToWatchlist()">+</button>
+                </div>
+                <ul id="watchlist-items">
+                    <li class="wl-empty">Loading...</li>
+                </ul>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <header>
+                <div class="market-ticker">
+                    <div class="ticker-item">NIFTY 50: <span id="ticker-nifty" class="ticker-val">—</span></div>
+                    <div class="ticker-item">NASDAQ: <span id="ticker-nasdaq" class="ticker-val">—</span></div>
+                </div>
+                <div class="header-right">
+                    <select id="model-select" class="model-dropdown">
+                        <option value="gemini-2.5-flash" selected>Gemini 2.5 Flash</option>
+                        <option value="gemini-3-flash-preview">Gemini 3 Flash</option>
+                        <option value="gemini-2.0-flash-lite">Gemini 2.0 Flash Lite</option>
+                        <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+                    </select>
+                    <div class="user-profile">
+                        <span class="status-dot"></span> Agent Online
+                    </div>
+                </div>
+            </header>
+
+            <section class="chat-section">
+                <div class="chat-container" id="chat-container">
+                    <div class="message bot">
+                        Hello! I am your AI Stock Intelligence Agent. I can fetch real-time data, search for tickers, compare growth, and give recommendations. How can I help you today?
+                    </div>
+                </div>
+
+                <div class="input-area">
+                    <div class="loader-container" id="loader-container" style="display: none;">
+                        <div class="loader"></div>
+                        <span id="loader-text">Agent is thinking...</span>
+                    </div>
+                    <div class="input-wrapper">
+                        <input type="text" id="user-input" placeholder="Ask about any stock (e.g. 'How is Reliance doing?')">
+                        <button id="send-btn">Send</button>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script>
+        const chatContainer = document.getElementById('chat-container');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const loader = document.getElementById('loader-container');
+        const loaderText = document.getElementById('loader-text');
+
+        // ── Watchlist ──────────────────────────────────────────────
+
+        async function loadWatchlist() {
+            const res = await fetch('/watchlist');
+            const list = await res.json();
+            renderWatchlist(list);
+        }
+
+        function renderWatchlist(list) {
+            const ul = document.getElementById('watchlist-items');
+            if (!list.length) {
+                ul.innerHTML = '<li class="wl-empty">No stocks yet</li>';
+                return;
+            }
+            ul.innerHTML = list.map(sym => `
+                <li class="wl-item">
+                    <span class="wl-sym" onclick="addSampleQuery('Give me a recommendation for ${sym}')">${sym}</span>
+                    <button class="wl-del-btn" onclick="removeFromWatchlist('${sym}')">✕</button>
+                </li>
+            `).join('');
+        }
+
+        async function addToWatchlist() {
+            const sym = document.getElementById('wl-input').value.trim().toUpperCase();
+            if (!sym) return;
+            const res = await fetch('/watchlist', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ symbol: sym })
+            });
+            const list = await res.json();
+            renderWatchlist(list);
+            document.getElementById('wl-input').value = '';
+        }
+
+        async function removeFromWatchlist(sym) {
+            const res = await fetch(`/watchlist/${sym}`, { method: 'DELETE' });
+            const list = await res.json();
+            renderWatchlist(list);
+        }
+
+        // Allow Enter in watchlist input
+        document.getElementById('wl-input').addEventListener('keypress', e => {
+            if (e.key === 'Enter') addToWatchlist();
+        });
+
+        // ── Chat ───────────────────────────────────────────────────
+
+        function setUIBusy(busy) {
+            sendBtn.disabled = busy;
+            userInput.disabled = busy;
+            loader.style.display = busy ? 'flex' : 'none';
+        }
+
+        async function sendMessage() {
+            const text = userInput.value.trim();
+            const model = document.getElementById('model-select').value;
+            if (!text || sendBtn.disabled) return;
+
+            addMessage(text, 'user');
+            userInput.value = '';
+            setUIBusy(true);
+
+            // Create a bot bubble that we'll populate live
+            const bubble = createBotBubble();
+
+            try {
+                const response = await fetch('/ask/stream', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message: text, model })
+                });
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = '';
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop(); // keep incomplete line
+                    for (const line of lines) {
+                        if (!line.startsWith('data: ')) continue;
+                        const evt = JSON.parse(line.slice(6));
+                        handleEvent(bubble, evt);
+                    }
+                }
+            } catch (err) {
+                finalizeBubble(bubble, '⚠️ Connection error. Please try again.');
+            } finally {
+                setUIBusy(false);
+                loaderText.textContent = 'Agent is thinking...';
+                // Reload watchlist in case agent modified it
+                loadWatchlist();
+            }
+        }
+
+        // ── Bubble helpers ─────────────────────────────────────────
+
+        function createBotBubble() {
+            const wrapper = document.createElement('div');
+            wrapper.className = 'message bot thinking-bubble';
+
+            const stepsDiv = document.createElement('div');
+            stepsDiv.className = 'thinking-steps';
+            stepsDiv.innerHTML = '<div class="thinking-header"><span class="think-icon">🤔</span> Thinking...</div>';
+
+            const answerDiv = document.createElement('div');
+            answerDiv.className = 'answer-text';
+            answerDiv.style.display = 'none';
+
+            wrapper.appendChild(stepsDiv);
+            wrapper.appendChild(answerDiv);
+            chatContainer.appendChild(wrapper);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            return { wrapper, stepsDiv, answerDiv };
+        }
+
+        function handleEvent(bubble, evt) {
+            const { stepsDiv, answerDiv } = bubble;
+            if (evt.type === 'tool_start') {
+                loaderText.textContent = `Calling ${evt.tool}...`;
+                const args = Object.entries(evt.args || {}).map(([k,v]) => `${k}=${v}`).join(', ');
+                const row = document.createElement('div');
+                row.className = 'step-row pending';
+                row.id = `step-${evt.tool}`;
+                row.innerHTML = `<span class="step-spin">⟳</span> <code>${evt.tool}</code><span class="step-args">(${args})</span>`;
+                stepsDiv.appendChild(row);
+                chatContainer.scrollTop = chatContainer.scrollHeight;
+            } else if (evt.type === 'tool_end') {
+                loaderText.textContent = 'Agent is thinking...';
+                const row = document.getElementById(`step-${evt.tool}`);
+                if (row) {
+                    row.className = 'step-row done';
+                    row.innerHTML = `<span class="step-ok">✓</span> <code>${evt.tool}</code><span class="step-preview">${escHtml(evt.result.slice(0,80))}${evt.result.length > 80 ? '…' : ''}</span>`;
+                }
+                chatContainer.scrollTop = chatContainer.scrollHeight;
+            } else if (evt.type === 'final') {
+                finalizeBubble(bubble, evt.text);
+            } else if (evt.type === 'error') {
+                finalizeBubble(bubble, '❌ ' + evt.text);
+            }
+        }
+
+        function finalizeBubble(bubble, text) {
+            const { stepsDiv, answerDiv, wrapper } = bubble;
+
+            // Collapse steps into a toggle
+            const header = stepsDiv.querySelector('.thinking-header');
+            const stepRows = stepsDiv.querySelectorAll('.step-row');
+            if (stepRows.length === 0) {
+                stepsDiv.remove();
+            } else {
+                header.innerHTML = `<span class="think-icon">🔍</span> ${stepRows.length} tool call${stepRows.length > 1 ? 's' : ''} <span class="toggle-hint">(click to expand)</span>`;
+                stepRows.forEach(r => r.style.display = 'none');
+                let expanded = false;
+                stepsDiv.style.cursor = 'pointer';
+                stepsDiv.onclick = () => {
+                    expanded = !expanded;
+                    stepRows.forEach(r => r.style.display = expanded ? 'flex' : 'none');
+                    header.querySelector('.toggle-hint').textContent = expanded ? '(click to collapse)' : '(click to expand)';
+                };
+            }
+
+            answerDiv.style.display = 'block';
+            answerDiv.innerHTML = formatAnswer(text);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function formatAnswer(text) {
+            if (!text) return '';
+            // Simple markdown-ish: bold **x**, newlines to <br>
+            return escHtml(text)
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                .replace(/\n/g, '<br>');
+        }
+
+        function escHtml(s) {
+            return String(s)
+                .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+                .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+        }
+
+        function addMessage(text, sender) {
+            const div = document.createElement('div');
+            div.className = `message ${sender}`;
+            div.innerText = text;
+            chatContainer.appendChild(div);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        function addSampleQuery(q) {
+            userInput.value = q;
+            sendMessage();
+        }
+
+        sendBtn.addEventListener('click', sendMessage);
+        userInput.addEventListener('keypress', e => { if (e.key === 'Enter') sendMessage(); });
+
+        // ── Market Ticker ──────────────────────────────────────────
+        async function loadMarketTicker() {
+            try {
+                const res = await fetch('/market-ticker');
+                const data = await res.json();
+                for (const [key, id] of [['nifty', 'ticker-nifty'], ['nasdaq', 'ticker-nasdaq']]) {
+                    const el = document.getElementById(id);
+                    if (!data[key] || data[key].value === null) { el.textContent = 'N/A'; continue; }
+                    const { value, change } = data[key];
+                    const sign = change >= 0 ? '+' : '';
+                    el.textContent = `${value.toLocaleString()} (${sign}${change.toFixed(2)}%)`;
+                    el.className = 'ticker-val ' + (change >= 0 ? 'up' : 'down');
+                }
+            } catch {
+                document.getElementById('ticker-nifty').textContent = 'Error';
+                document.getElementById('ticker-nasdaq').textContent = 'Error';
+            }
+        }
+
+        // Init
+        loadWatchlist();
+        loadMarketTicker();
+    </script>
+</body>
+</html>

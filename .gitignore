@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Additional file to ignore
+*.log
+server_log.txt
+.env
+*.csv
+uv.lock
+main.py
+prefab-sample.py
+project_setup.py
+watchlist.json
