@@ -119,9 +119,20 @@ class StockAgent:
         try:
             await self.ensure_connected()
 
+            system = (
+                "You are a professional stock market assistant. "
+                "Use tools to fetch data, then respond in clear, concise natural language. "
+                "NEVER reproduce raw JSON, dictionaries, or tool output verbatim in your answer. "
+                "Summarize numbers in plain English. When the user asks for charts or performance, "
+                "simply confirm what you fetched (e.g. 'Here is the 5-day chart for AAPL.') — "
+                "the UI will render the charts automatically."
+            )
             chat = self.client.chats.create(
                 model=active_model,
-                config=types.GenerateContentConfig(tools=self._tools)
+                config=types.GenerateContentConfig(
+                    tools=self._tools,
+                    system_instruction=system,
+                )
             )
 
             await anyio.sleep(2)

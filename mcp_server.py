@@ -78,14 +78,19 @@ def get_stock_info(symbol: str) -> Dict[str, Any]:
 
 @mcp.tool()
 def get_stock_history(symbol: str, period: str = "1mo") -> str:
-    """Fetches historical price data. Periods: 1d, 5d, 1mo, 1y, etc."""
+    """Fetches historical price data as JSON. Periods: 5d, 1mo, 3mo, 1y, etc."""
     try:
         ticker = yf.Ticker(symbol)
         hist = ticker.history(period=period)
-        if hist.empty: return f"No data found for {symbol}."
-        return f"Recent Data for {symbol}:\n{hist[['Open', 'High', 'Low', 'Close']].tail(5).to_string()}"
+        if hist.empty:
+            return json.dumps({"error": f"No data found for {symbol}."})
+        rows = [
+            {"date": str(d.date()), "close": round(float(c), 2)}
+            for d, c in zip(hist.index, hist["Close"])
+        ]
+        return json.dumps({"symbol": symbol, "period": period, "data": rows})
     except Exception as e:
-        return f"Error: {str(e)}"
+        return json.dumps({"error": str(e)})
 
 @mcp.tool()
 def get_recommendation(symbol: str) -> str:
@@ -109,17 +114,16 @@ def get_recommendation(symbol: str) -> str:
 
 # --- 3. Market Performance (Dynamic Gainers/Losers) ---
 @mcp.tool()
-def get_market_performance(market: str = "NSE") -> str:
-    """Fetches the weekly top gainers and losers dynamically (past 5 trading days)."""
-    # Using a larger set of major stocks for real analysis
+def get_market_performance(market: str = "NSE", period: str = "5d") -> str:
+    """Fetches top gainers and losers for the given period (5d, 1mo, 3mo, 6mo, 1y)."""
     if market == "NSE":
-        tickers = ["ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS", 
+        tickers = ["ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
                    "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BHARTIARTL.NS", "HDFCBANK.NS", "TCS.NS", "RELIANCE.NS", "INFY.NS"]
     else:
         tickers = ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "TSLA", "META", "NFLX", "AMD", "INTC"]
 
     try:
-        data = yf.download(tickers, period="5d", progress=False)['Close']
+        data = yf.download(tickers, period=period, progress=False)['Close']
         if data.empty: return f"Market data unavailable for {market}."
         
         changes = []
@@ -130,12 +134,27 @@ def get_market_performance(market: str = "NSE") -> str:
                 changes.append((ticker, pct))
         
         changes.sort(key=lambda x: x[1], reverse=True)
-        gainers = [f"{t}: +{round(c, 2)}%" for t, c in changes[:5]]
-        losers = [f"{t}: {round(c, 2)}%" for t, c in changes[-5:]]
-        
-        return f"TOP GAINERS:\n" + "\n".join(gainers) + "\n\nTOP LOSERS:\n" + "\n".join(losers)
+
+        def build_entry(ticker, pct):
+            series = data[ticker].dropna()
+            sparkline = [
+                {"date": str(d.date())[5:], "close": round(float(v), 2)}
+                for d, v in zip(series.index, series)
+            ]
+            sign = "+" if pct >= 0 else ""
+            return {
+                "symbol": ticker,
+                "change_pct": round(pct, 2),
+                "change_label": f"{sign}{round(pct, 2)}%",
+                "sparkline": sparkline,
+            }
+
+        gainers = [build_entry(t, c) for t, c in changes[:5]]
+        losers  = [build_entry(t, c) for t, c in changes[-5:]]
+
+        return json.dumps({"market": market, "gainers": gainers, "losers": losers})
     except Exception as e:
-        return f"Error fetching market performance: {str(e)}"
+        return json.dumps({"error": str(e)})
 
 # --- 4. Math Tools ---
 @mcp.tool()

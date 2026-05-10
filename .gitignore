@@ -19,3 +19,8 @@ main.py
 prefab-sample.py
 project_setup.py
 watchlist.json
+prefab_test.py
+
+.DS_Store
+.claude/
+YT_Video/
